@@ -1,0 +1,294 @@
+<!DOCTYPE html>
+<html lang="he" dir="rtl">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+    <title>כדור האתגר - Hardcore Edition</title>
+    <style>
+        body { text-align: center; background: #1a1a1a; color: white; font-family: 'Segoe UI', Arial; margin: 0; overflow: hidden; }
+        canvas { background: #111; display: block; margin: 0 auto; border-bottom: 5px solid #444; touch-action: none; }
+        .overlay { position: fixed; top: 0; left: 0; width: 100%; height: 100%; background: rgba(0,0,0,0.95); display: flex; flex-direction: column; align-items: center; justify-content: center; z-index: 10; }
+        .hidden { display: none !important; }
+        .menu-box { background: #333; padding: 25px; border-radius: 20px; border: 3px solid gold; width: 85%; max-width: 500px; }
+        .level-grid { display: grid; grid-template-columns: repeat(5, 1fr); gap: 10px; margin: 15px 0; max-height: 250px; overflow-y: auto; padding: 10px; border: 1px solid #555; }
+        .lvl-btn { padding: 10px; background: #444; border: none; color: white; border-radius: 5px; cursor: pointer; font-weight: bold; }
+        .lvl-btn.unlocked { background: #4CAF50; border: 1px solid white; }
+        .lvl-btn.locked { opacity: 0.3; cursor: not-allowed; }
+        button { padding: 10px 20px; font-size: 18px; cursor: pointer; background: #2196F3; color: white; border: none; border-radius: 10px; margin: 5px; }
+        .money-tag { color: gold; font-size: 22px; margin-bottom: 10px; }
+    </style>
+</head>
+<body>
+
+    <div id="homeScreen" class="overlay">
+        <div class="menu-box">
+            <h1>כדור האתגר</h1>
+            <div class="money-tag">כסף: <span id="homeMoney">0</span> $</div>
+            <h3>בחר שלב:</h3>
+            <div id="levelGrid" class="level-grid"></div>
+            <button onclick="openShop()" style="background: #e91e63;">חנות סקינים</button>
+        </div>
+    </div>
+
+    <div id="shopScreen" class="overlay hidden">
+        <div class="menu-box">
+            <h2>חנות סקינים</h2>
+            <div id="skinList"></div>
+            <button onclick="closeShop()" style="background: #f44336;">חזור</button>
+        </div>
+    </div>
+
+    <div id="gameUI" style="position: absolute; top: 10px; width: 100%; pointer-events: none; display: none;">
+        <div style="background: rgba(0,0,0,0.6); padding: 8px 20px; border-radius: 30px; display: inline-block;">
+            שלב <span id="currentLvlDisplay">1</span> | כסף: <span id="gameMoney">0</span>
+            <span id="bossUI" style="display:none; color: #ff4444; margin-right: 15px;"> | חיים לבוס: <span id="bossHP">0</span></span>
+        </div>
+    </div>
+
+    <canvas id="gameCanvas"></canvas>
+
+    <script>
+        const canvas = document.getElementById("gameCanvas");
+        const ctx = canvas.getContext("2d");
+        canvas.width = window.innerWidth;
+        canvas.height = window.innerHeight;
+
+        let gameData = JSON.parse(localStorage.getItem('ballGameSaveV4')) || {
+            money: 0, unlockedLevels: 1, ownedSkins: ['blue'], currentSkin: 'blue'
+        };
+
+        function save() { 
+            localStorage.setItem('ballGameSaveV4', JSON.stringify(gameData));
+            document.getElementById("homeMoney").innerText = gameData.money;
+            document.getElementById("gameMoney").innerText = gameData.money;
+        }
+
+        let gameState = "HOME", currentLvl = 1;
+        let player = { x: 80, y: 0, r: 15, dy: 0, dx: 0, speed: 5, jumps: 0 };
+        let platforms = [], coins = [], cannons = [], bullets = [], spikes = [], boss = null, exit = {x:0, y:0};
+        let keys = {};
+        let coinAnim = 0;
+
+        const skins = [
+            { name: 'כחול', color: 'blue', price: 0 },
+            { name: 'אדום', color: 'red', price: 15 },
+            { name: 'זהב', color: 'gold', price: 40 },
+            { name: 'סגול', color: '#a020f0', price: 60 },
+            { name: 'ירוק רעל', color: '#39ff14', price: 100 }
+        ];
+
+        function updateLevelGrid() {
+            const grid = document.getElementById("levelGrid");
+            grid.innerHTML = "";
+            for (let i = 1; i <= 50; i++) {
+                const btn = document.createElement("button");
+                btn.innerText = i + (i % 10 === 0 ? "👹" : "");
+                btn.className = "lvl-btn " + (i <= gameData.unlockedLevels ? "unlocked" : "locked");
+                if (i <= gameData.unlockedLevels) btn.onclick = () => startLevel(i);
+                grid.appendChild(btn);
+            }
+        }
+
+        function openShop() {
+            document.getElementById("homeScreen").classList.add("hidden");
+            document.getElementById("shopScreen").classList.remove("hidden");
+            const list = document.getElementById("skinList");
+            list.innerHTML = "";
+            skins.forEach(s => {
+                const owned = gameData.ownedSkins.includes(s.color);
+                list.innerHTML += `<div style="margin:10px;">
+                    <b style="color:${s.color}">${s.name}</b> 
+                    <button onclick="handleSkin('${s.color}', ${s.price})">${owned ? (gameData.currentSkin === s.color ? 'בשימוש' : 'בחר') : 'קנה '+s.price+'$'}</button>
+                </div>`;
+            });
+        }
+
+        function handleSkin(color, price) {
+            if (gameData.ownedSkins.includes(color)) gameData.currentSkin = color;
+            else if (gameData.money >= price) {
+                gameData.money -= price; gameData.ownedSkins.push(color); gameData.currentSkin = color;
+            }
+            save(); openShop();
+        }
+
+        function closeShop() { document.getElementById("shopScreen").classList.add("hidden"); document.getElementById("homeScreen").classList.remove("hidden"); }
+
+        function startLevel(n) {
+            currentLvl = n; gameState = "PLAYING";
+            document.getElementById("homeScreen").classList.add("hidden");
+            document.getElementById("gameUI").style.display = "block";
+            buildLevel(n);
+        }
+
+        // פונקציה שבונה את השלב פעם אחת
+        function buildLevel(n) {
+            player.x = 80; player.y = canvas.height - 150; player.dy = 0; player.dx = 0; player.jumps = 0;
+            platforms = [{ x: 0, y: canvas.height - 50, w: 300, h: 50 }];
+            coins = []; cannons = []; bullets = []; spikes = []; boss = null;
+            document.getElementById("bossUI").style.display = "none";
+
+            if (n % 10 === 0) {
+                document.getElementById("bossUI").style.display = "inline";
+                platforms = [{ x: 0, y: canvas.height - 50, w: canvas.width, h: 50 }];
+                boss = { x: canvas.width - 250, y: canvas.height - 150, w: 100, h: 100, hp: n, maxHp: n, lastShot: 0, shield: 0 };
+                document.getElementById("bossHP").innerText = boss.hp;
+            } else {
+                for (let i = 1; i < 8; i++) {
+                    let w = Math.max(160 - (n * 2.5), 50);
+                    let x = i * 240, y = canvas.height - 100 - (Math.random() * 220);
+                    platforms.push({ x, y, w, h: 20 });
+                    
+                    if (Math.random() > 0.3) coins.push({ x: x + w/2, y: y - 25, collected: false });
+                    if (n >= 3 && i % 2 === 0) cannons.push({ x: x + w/2, y: y - 10, lastShot: 0 });
+                    
+                    // הוספת קוצים החל משלב 5
+                    if (n >= 5 && Math.random() > 0.5) {
+                        spikes.push({ x: x + 20, y: y - 15, w: 20 });
+                    }
+                }
+                platforms.push({ x: 2000, y: canvas.height - 80, w: 200, h: 80 });
+                exit = { x: 2100, y: canvas.height - 110 };
+            }
+            document.getElementById("currentLvlDisplay").innerText = n;
+        }
+
+        // פונקציה לאיפוס מיקום השחקן בלי לשנות את מבנה השלב
+        function resetPlayer() {
+            player.x = 80; player.y = canvas.height - 150; player.dy = 0; player.dx = 0; player.jumps = 0;
+            bullets = []; // מנקה יריות קיימות
+        }
+
+        window.onkeydown = e => { if(gameState === "PLAYING") { if((e.code === "ArrowUp" || e.code === "Space") && player.jumps < 2) { player.dy = -12; player.jumps++; } keys[e.code] = true; } };
+        window.onkeyup = e => keys[e.code] = false;
+
+        function update() {
+            if (gameState !== "PLAYING") return;
+            if (keys["ArrowLeft"]) player.dx = -player.speed;
+            else if (keys["ArrowRight"]) player.dx = player.speed;
+            else player.dx *= 0.85;
+
+            player.x += player.dx; player.dy += 0.5; player.y += player.dy;
+            coinAnim += 0.1;
+
+            platforms.forEach(p => {
+                if (player.x + player.r > p.x && player.x - player.r < p.x + p.w &&
+                    player.y + player.r > p.y && player.y + player.r < p.y + p.h + player.dy) {
+                    player.dy = 0; player.y = p.y - player.r; player.jumps = 0;
+                }
+            });
+
+            // בדיקת קוצים
+            spikes.forEach(s => {
+                if (player.x > s.x - 10 && player.x < s.x + s.w + 10 && player.y + player.r > s.y) {
+                    resetPlayer();
+                }
+            });
+
+            if (boss) {
+                let now = Date.now();
+                if (boss.shield > 0) boss.shield--;
+                if (now - boss.lastShot > 1500 - (currentLvl * 6)) {
+                    bullets.push({ x: boss.x, y: boss.y + 50, dx: -6 - (currentLvl/10), dy: (Math.random()-0.5)*6 });
+                    boss.lastShot = now;
+                }
+                if (player.x > boss.x - 20 && player.x < boss.x + boss.w + 20 && player.y + player.r > boss.y && player.dy > 0) {
+                    if (boss.shield <= 0) {
+                        boss.hp--; boss.shield = 60; document.getElementById("bossHP").innerText = boss.hp;
+                        player.dy = -15; player.dx = -15;
+                        if (boss.hp <= 0) { 
+                            gameData.money += 30; if(currentLvl === gameData.unlockedLevels) gameData.unlockedLevels++;
+                            save(); gameState = "HOME"; document.getElementById("homeScreen").classList.remove("hidden"); updateLevelGrid();
+                        }
+                    } else { player.dy = -10; player.dx = -10; }
+                } else if (Math.abs(player.x - (boss.x + boss.w/2)) < 40 && Math.abs(player.y - (boss.y + boss.h/2)) < 40) { resetPlayer(); }
+            }
+
+            cannons.forEach(c => {
+                if (Date.now() - c.lastShot > 2000 - (currentLvl * 15)) {
+                    bullets.push({ x: c.x, y: c.y, dx: -5 - (currentLvl/15), dy: 0 });
+                    c.lastShot = Date.now();
+                }
+            });
+
+            bullets.forEach((b, i) => {
+                b.x += b.dx; b.y += b.dy;
+                if (Math.hypot(player.x - b.x, player.y - b.y) < player.r + 5) resetPlayer();
+                if (b.x < player.x - 900) bullets.splice(i, 1);
+            });
+
+            coins.forEach(c => {
+                if (!c.collected && Math.hypot(player.x - c.x, player.y - c.y) < 25) {
+                    c.collected = true; gameData.money++; save();
+                }
+            });
+
+            if (!boss && Math.hypot(player.x - exit.x, player.y - exit.y) < 30) {
+                if (currentLvl === gameData.unlockedLevels) gameData.unlockedLevels++;
+                save(); gameState = "HOME"; document.getElementById("homeScreen").classList.remove("hidden"); updateLevelGrid();
+            }
+            if (player.y > canvas.height || player.x < -100) resetPlayer();
+        }
+
+        function draw() {
+            ctx.clearRect(0, 0, canvas.width, canvas.height);
+            if (gameState === "PLAYING") {
+                ctx.save();
+                ctx.translate(-player.x + 200, 0);
+                
+                // ציור פלטפורמות
+                ctx.fillStyle = "#555"; platforms.forEach(p => ctx.fillRect(p.x, p.y, p.w, p.h));
+
+                // ציור קוצים (Spikes)
+                ctx.fillStyle = "#ff4444";
+                spikes.forEach(s => {
+                    ctx.beginPath();
+                    ctx.moveTo(s.x, s.y + 15);
+                    ctx.lineTo(s.x + 10, s.y - 5);
+                    ctx.lineTo(s.x + 20, s.y + 15);
+                    ctx.fill();
+                });
+
+                // ציור מטבעות משופרים
+                coins.forEach(c => {
+                    if(!c.collected) {
+                        ctx.save();
+                        ctx.translate(c.x, c.y);
+                        let s = Math.sin(coinAnim) * 0.5 + 0.5;
+                        ctx.shadowBlur = 15; ctx.shadowColor = "gold";
+                        ctx.fillStyle = "gold";
+                        ctx.beginPath(); ctx.ellipse(0, 0, 8 * s + 2, 10, 0, 0, Math.PI*2); ctx.fill();
+                        ctx.restore();
+                    }
+                });
+                
+                cannons.forEach(c => {
+                    ctx.fillStyle = "#333"; ctx.fillRect(c.x-15, c.y-10, 30, 20);
+                    ctx.fillStyle = "black"; ctx.fillRect(c.x-30, c.y-5, 20, 10);
+                });
+
+                if (boss) {
+                    if (boss.shield > 0) {
+                        ctx.beginPath(); ctx.arc(boss.x + boss.w/2, boss.y + boss.h/2, 80, 0, 7);
+                        ctx.strokeStyle = `rgba(0, 191, 255, ${boss.shield/60})`; ctx.lineWidth = 4; ctx.stroke();
+                    }
+                    ctx.fillStyle = "darkred"; ctx.fillRect(boss.x, boss.y, boss.w, boss.h);
+                    ctx.fillStyle = "red"; ctx.fillRect(boss.x + 20, boss.y + 20, 20, 20); 
+                    ctx.fillStyle = "gray"; ctx.fillRect(boss.x, boss.y - 15, boss.w, 8);
+                    ctx.fillStyle = "red"; ctx.fillRect(boss.x, boss.y - 15, boss.w * (boss.hp/boss.maxHp), 8);
+                } else {
+                    ctx.fillStyle = "lime"; ctx.beginPath(); ctx.arc(exit.x, exit.y, 25, 0, 7); ctx.fill();
+                }
+
+                ctx.fillStyle = "orange"; bullets.forEach(b => { ctx.beginPath(); ctx.arc(b.x, b.y, 6, 0, 7); ctx.fill(); });
+                ctx.fillStyle = gameData.currentSkin; ctx.beginPath(); ctx.arc(player.x, player.y, player.r, 0, 7); ctx.fill();
+                ctx.strokeStyle = "white"; ctx.stroke();
+                ctx.restore();
+                update();
+            }
+            requestAnimationFrame(draw);
+        }
+
+        updateLevelGrid(); save(); draw();
+    </script>
+</body>
+</html>
